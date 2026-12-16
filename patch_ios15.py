@@ -113,6 +113,7 @@ def usbwatch(s):
            '        super.viewDidLoad()\n'
            '        CarLifeUSBWatch.sink = { [weak self] in self?.log($0) }\n'
            '        CarLifeUSBWatch.start()\n'
+           '        installPowerAutoStart()\n'
            '        title = "CarWithin"\n')
     print('usbwatch anchor', s.count(anchor))
     if s.count(anchor) != 1:
@@ -173,6 +174,17 @@ def usb_append():
     p.write_text(s + '\n' + code)
     print('usb transport appended', len(code))
 
+def power_append():
+    here = pathlib.Path(__file__).resolve().parent
+    code = (here / 'power_autostart.swift.txt').read_text()
+    p = pathlib.Path('App/ReceiverViewController.swift')
+    s = p.read_text()
+    if 'func installPowerAutoStart()' in s:
+        print('power autostart already present')
+        return
+    p.write_text(s + '\n' + code)
+    print('power autostart appended', len(code))
+
 def bundleflags(path):
     with open(path, 'rb') as fh:
         d = plistlib.load(fh)
@@ -204,5 +216,6 @@ patch_text('App/AppReleaseViews.swift', scrollview)
 patch_text('App/AppReleaseViews.swift', toolbarmove)
 patch_text('App/CarLifeOutput.swift', accessorize)
 usb_append()
+power_append()
 bundleflags('App/Info.plist')
 print('patch done')
