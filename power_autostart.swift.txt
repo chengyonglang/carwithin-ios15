@@ -1,0 +1,41 @@
+// MARK: - 插电自动投屏（浏览器模式）
+//
+// 车载 USB 只供电时，插上线就等于“要用车机屏”，所以把插电当成启动信号：自动切到浏览器
+// 输出档、打开后台保持并启动接收页。拔线后复位，下次插电再自动启动一次。
+
+private var browserAutoStartDone = false
+
+extension ReceiverViewController {
+    func installPowerAutoStart() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        NotificationCenter.default.addObserver(self, selector: #selector(powerAutoStartCheck),
+                                               name: UIDevice.batteryStateDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(powerAutoStartCheck),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        log(CWL("插电自动投屏已启用：接通车载 USB 供电后自动切到浏览器模式并启动接收页"))
+    }
+
+    @objc fileprivate func powerAutoStartCheck() {
+        let state = UIDevice.current.batteryState
+        guard state == .charging || state == .full else {
+            browserAutoStartDone = false
+            return
+        }
+        guard !browserAutoStartDone else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        guard !running, !waitingForNetwork, presentedViewController == nil else { return }
+        browserAutoStartDone = true
+        if outputMode != .browser {
+            headUnitOutput.selectedSegmentIndex = HeadUnitOutput.browser.menuIndex
+            saveHeadUnitOutput()
+            log(CWL("插电自动投屏：输出档位已切到浏览器"))
+        }
+        if !keepAliveSwitch.isOn {
+            keepAliveSwitch.setOn(true, animated: false)
+            UserDefaults.standard.set(true, forKey: "backgroundKeepAlive")
+            log(CWL("插电自动投屏：已打开后台保持"))
+        }
+        log(CWL("插电自动投屏：检测到 USB 供电，正在启动浏览器投屏"))
+        toggleReceiver()
+    }
+}
