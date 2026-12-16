@@ -261,3 +261,53 @@ private final class CarLifeUSBTransport: NSObject, StreamDelegate {
         return Int(Int32(bitPattern: value))
     }
 }
+
+/// Always-on accessory watchdog: reports whatever iOS sees on the USB port, independent of the
+/// selected output mode, so a missing head unit can be told apart from a missing protocol.
+enum CarLifeUSBWatch {
+    static var sink: ((String) -> Void)?
+
+    private static let queue = DispatchQueue(label: "CarWithin.carlife.usbwatch", qos: .utility)
+    private static var timer: DispatchSourceTimer?
+    private static var lastSignature = ""
+    private static var reported = false
+
+    static func start() {
+        guard timer == nil else { return }
+        EAAccessoryManager.shared().registerForLocalNotifications()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 0.5, repeating: 2)
+        source.setEventHandler { scan() }
+        source.resume()
+        timer = source
+        emit("USB 配件监听已启动（每 2 秒扫描 EAAccessoryManager）")
+    }
+
+    static func emit(_ text: String) { sink?(text) }
+
+    private static func scan() {
+        let list = EAAccessoryManager.shared().connectedAccessories
+        var parts: [String] = []
+        for accessory in list {
+            parts.append("\(accessory.name)|\(String(describing: accessory.manufacturer))|\(String(describing: accessory.modelNumber))|\(String(describing: accessory.serialNumber))|\(accessory.protocolStrings.joined(separator: ","))")
+        }
+        let signature = parts.sorted().joined(separator: " ## ")
+        guard !reported || signature != lastSignature else { return }
+        reported = true
+        lastSignature = signature
+        guard !list.isEmpty else {
+            emit("USB 配件：0 个，iOS 目前没有看到任何 MFi 配件")
+            return
+        }
+        emit("USB 配件：\(list.count) 个")
+        for accessory in list {
+            emit("配件 \(accessory.name)：厂商 \(String(describing: accessory.manufacturer))，型号 \(String(describing: accessory.modelNumber))，序列号 \(String(describing: accessory.serialNumber))，协议 [\(accessory.protocolStrings.joined(separator: ", "))]")
+            let matched = accessory.protocolStrings.filter { CarLifeUSBTransport.protocols.contains($0) }
+            if matched.isEmpty {
+                emit("该配件不含 CarLife 协议，走不了 CarLife")
+            } else {
+                emit("该配件含 CarLife 协议：\(matched.joined(separator: ", "))")
+            }
+        }
+    }
+}

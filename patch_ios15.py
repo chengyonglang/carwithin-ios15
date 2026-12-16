@@ -105,6 +105,20 @@ def autoimport(s):
     print('autoimport helper', s.count(anchor))
     return s.replace(anchor, helper + anchor, 1)
 
+def usbwatch(s):
+    anchor = ('    override func viewDidLoad() {\n'
+              '        super.viewDidLoad()\n'
+              '        title = "CarWithin"\n')
+    add = ('    override func viewDidLoad() {\n'
+           '        super.viewDidLoad()\n'
+           '        CarLifeUSBWatch.sink = { [weak self] in self?.log($0) }\n'
+           '        CarLifeUSBWatch.start()\n'
+           '        title = "CarWithin"\n')
+    print('usbwatch anchor', s.count(anchor))
+    if s.count(anchor) != 1:
+        raise SystemExit('usbwatch anchor count != 1')
+    return s.replace(anchor, add, 1)
+
 def accessorize(s):
     reps = [
       ('import Security\nimport Darwin',
@@ -184,6 +198,7 @@ patch_text('App/ReceiverViewController.swift', navstack)
 patch_text('App/ReceiverViewController.swift', scanner)
 patch_text('App/ReceiverViewController.swift', rotation)
 patch_text('App/ReceiverViewController.swift', autoimport)
+patch_text('App/ReceiverViewController.swift', usbwatch)
 patch_text('App/Kove450RRConnection.swift', clock)
 patch_text('App/AppReleaseViews.swift', scrollview)
 patch_text('App/AppReleaseViews.swift', toolbarmove)
