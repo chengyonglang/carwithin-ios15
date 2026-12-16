@@ -7,28 +7,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
           repository: xmz28/CarWithin
           ref: v1.2.0
           path: src
-      - name: patch to ios15
+      - name: patch
         working-directory: src
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          g = pathlib.Path('Tools/generate_project.py')
-          out = []
-          for ln in g.read_text().splitlines():
-              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln and '16.0' in ln:
-                  ln = ln.replace('16.0', '15.0')
-                  print('app -> 15.0')
-              out.append(ln)
-          g.write_text('\n'.join(out) + '\n')
-          v = pathlib.Path('App/ReceiverViewController.swift')
-          t = v.read_text()
-          print('nav before', t.count('NavigationStack {'))
-          v.write_text(t.replace('NavigationStack {', 'NavigationView {'))
-          print('nav after', v.read_text().count('NavigationStack {'))
-          PY
+        run: python3 ../ci/patch_ios15.py
       - name: generate project
         working-directory: src
         run: python3 Tools/generate_project.py
@@ -51,14 +38,14 @@ jobs:
           cd out && zip -qry ../CarWithin-iOS15-unsigned.ipa Payload
           cd .. && ls -lh CarWithin-iOS15-unsigned.ipa
           /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" out/Payload/TDSCarKit.app/Info.plist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-iOS15-unsigned
+          path: src/CarWithin-iOS15-unsigned.ipa
+          if-no-files-found: warn
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: src/build.log
-          if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CarWithin-iOS15-unsigned
-          path: src/CarWithin-iOS15-unsigned.ipa
           if-no-files-found: warn
