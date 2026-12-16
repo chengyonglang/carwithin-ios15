@@ -20,14 +20,14 @@ jobs:
           for ln in g.read_text().splitlines():
               if 'IPHONEOS_DEPLOYMENT_TARGET' in ln and '16.0' in ln:
                   ln = ln.replace('16.0', '15.0')
-                  print('app target -> 15.0')
+                  print('app -> 15.0')
               out.append(ln)
           g.write_text('\n'.join(out) + '\n')
           v = pathlib.Path('App/ReceiverViewController.swift')
           t = v.read_text()
-          print('NavigationStack before', t.count('NavigationStack {'))
+          print('nav before', t.count('NavigationStack {'))
           v.write_text(t.replace('NavigationStack {', 'NavigationView {'))
-          print('NavigationStack after', v.read_text().count('NavigationStack {'))
+          print('nav after', v.read_text().count('NavigationStack {'))
           PY
       - name: generate project
         working-directory: src
