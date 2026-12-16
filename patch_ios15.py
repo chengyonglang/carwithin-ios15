@@ -69,9 +69,31 @@ def toolbarmove(s):
     print('toolbar moved', hits)
     return '\n'.join(lines)
 
+def rotation(s):
+    lines = s.split('\n')
+    hits = 0
+    pad = 'if UIDevice.current.userInterfaceIdiom == .pad {'
+    rot = 'setNeedsUpdateOfSupportedInterfaceOrientations()'
+    for i in range(len(lines) - 1):
+        ln = lines[i]
+        st = ln.strip()
+        nxt = lines[i + 1].strip()
+        if (st == pad
+                and nxt == rot):
+            lines[i] = ln.replace('if UIDevice', 'if #available(iOS 16.0, *), UIDevice')
+            hits += 1
+        elif (st == rot
+                and nxt == 'setNeedsStatusBarAppearanceUpdate()'):
+            ind = ln[:len(ln) - len(ln.lstrip())]
+            lines[i] = ind + 'if #available(iOS 16.0, *) { ' + st + ' }'
+            hits += 1
+    print('rotation fixed', hits)
+    return '\n'.join(lines)
+
 patch_text('Tools/generate_project.py', deployment)
 patch_text('App/ReceiverViewController.swift', navstack)
 patch_text('App/ReceiverViewController.swift', scanner)
+patch_text('App/ReceiverViewController.swift', rotation)
 patch_text('App/Kove450RRConnection.swift', clock)
 patch_text('App/AppReleaseViews.swift', scrollview)
 patch_text('App/AppReleaseViews.swift', toolbarmove)
