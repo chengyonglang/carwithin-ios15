@@ -13,11 +13,34 @@ jobs:
       - name: patch to ios15
         working-directory: src
         run: |
-          sed -i '' "s/'TDS_IOS_DEPLOYMENT_TARGET','16.0'/'TDS_IOS_DEPLOYMENT_TARGET','15.0'/" Tools/generate_project.py
-          sed -i '' "s/'TDS_IOS_DEPLOYMENT_TARGET','16.2'/'TDS_IOS_DEPLOYMENT_TARGET','15.0'/" Tools/generate_project.py
-          sed -i '' 's/NavigationStack {/NavigationView {/g' App/ReceiverViewController.swift
-          grep -n "TDS_IOS_DEPLOYMENT_TARGET" Tools/generate_project.py
-          echo "NavigationStack left: $(grep -c 'NavigationStack {' App/ReceiverViewController.swift || true)"
+          ls -l Tools/generate_project.py App/ReceiverViewController.swift TDSCarKit.xcodeproj/project.pbxproj
+          python3 - <<'PY'
+          import pathlib
+          g = pathlib.Path('Tools/generate_project.py')
+          out = []
+          n = 0
+          for ln in g.read_text().splitlines():
+              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
+                  new = ln.replace('16.2', '15.0').replace('16.0', '15.0')
+                  n += new.count('15.0')
+                  ln = new
+              out.append(ln)
+          g.write_text('\n'.join(out) + '\n')
+          v = pathlib.Path('App/ReceiverViewController.swift')
+          t = v.read_text()
+          before = t.count('NavigationStack {')
+          t = t.replace('NavigationStack {', 'NavigationView {')
+          v.write_text(t)
+          p = pathlib.Path('TDSCarKit.xcodeproj/project.pbxproj')
+          out2 = []
+          for ln in p.read_text().splitlines():
+              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
+                  ln = ln.replace('16.2', '15.0').replace('16.0', '15.0')
+              out2.append(ln)
+          p.write_text('\n'.join(out2) + '\n')
+          print('deployment targets set:', n)
+          print('NavigationStack replaced:', before, 'remaining:', v.read_text().count('NavigationStack {'))
+          PY
       - name: generate project
         working-directory: src
         run: python3 Tools/generate_project.py
