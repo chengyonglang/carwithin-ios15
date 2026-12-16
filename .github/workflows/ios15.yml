@@ -1,0 +1,39 @@
+name: build-ios15
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: xmz28/CarWithin
+          ref: v1.2.0
+          path: src
+      - name: patch to ios15
+        working-directory: src
+        run: |
+          sed -i '' "s/'TDS_IOS_DEPLOYMENT_TARGET','16.0'/'TDS_IOS_DEPLOYMENT_TARGET','15.0'/" Tools/generate_project.py
+          sed -i '' "s/'TDS_IOS_DEPLOYMENT_TARGET','16.2'/'TDS_IOS_DEPLOYMENT_TARGET','15.0'/" Tools/generate_project.py
+          sed -i '' 's/NavigationStack {/NavigationView {/g' App/ReceiverViewController.swift
+          grep -n "TDS_IOS_DEPLOYMENT_TARGET" Tools/generate_project.py
+          echo "NavigationStack left: $(grep -c 'NavigationStack {' App/ReceiverViewController.swift || true)"
+      - name: generate project
+        working-directory: src
+        run: python3 Tools/generate_project.py
+      - name: build
+        working-directory: src
+        run: xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -configuration Release -sdk iphoneos -derivedDataPath build/source CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC
+      - name: package ipa
+        working-directory: src
+        run: |
+          mkdir -p out/Payload
+          cp -R build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
+          cd out && zip -qry ../CarWithin-iOS15-unsigned.ipa Payload
+          cd .. && ls -lh CarWithin-iOS15-unsigned.ipa
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" out/Payload/TDSCarKit.app/Info.plist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-iOS15-unsigned
+          path: src/CarWithin-iOS15-unsigned.ipa
+          if-no-files-found: error
