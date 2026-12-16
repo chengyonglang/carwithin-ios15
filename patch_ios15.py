@@ -105,14 +105,79 @@ def autoimport(s):
     print('autoimport helper', s.count(anchor))
     return s.replace(anchor, helper + anchor, 1)
 
+def accessorize(s):
+    reps = [
+      ('import Security\nimport Darwin',
+       'import Security\nimport ExternalAccessory\nimport Darwin'),
+      ('    private var timer: DispatchSourceTimer?\n',
+       '    private var timer: DispatchSourceTimer?\n'
+       '    private var usb: CarLifeUSBTransport?\n'),
+      ('            self.listenForDiscoveryQueries()\n',
+       '            self.listenForDiscoveryQueries()\n'
+       '            self.startUSB(run: run)\n'),
+      ('                self.checkSession()\n',
+       '                self.checkSession()\n'
+       '                self.usb?.poll()\n'),
+      ('    let connection: NWConnection\n    let channel: Int\n',
+       '    let connection: NWConnection?\n    let channel: Int\n'
+       '    /// Accessory transports hand encoded frames to this sink instead of a socket.\n'
+       '    private let sink: ((Data) -> Void)?\n'),
+      ('    init(connection: NWConnection, channel: Int) { self.connection = connection; self.channel = channel }\n',
+       '    init(connection: NWConnection, channel: Int) { self.connection = connection; self.sink = nil; self.channel = channel }\n'
+       '    init(sink: @escaping (Data) -> Void, channel: Int) { self.connection = nil; self.sink = sink; self.channel = channel }\n'),
+      ('    func write(_ data: Data) {\n        if pendingBytes == 0 { progressAt = .now() }',
+       '    func write(_ data: Data) {\n'
+       '        if let sink = sink { sink(data); return }\n'
+       '        guard let connection = connection else { return }\n'
+       '        if pendingBytes == 0 { progressAt = .now() }'),
+      ('            if error != nil { self.connection.cancel() }',
+       '            if error != nil { self.connection?.cancel() }'),
+      ('        link.connection.receive(minimumIncompleteLength: 1',
+       '        guard let connection = link.connection else { return }\n'
+       '        connection.receive(minimumIncompleteLength: 1'),
+      ('        link.connection.cancel()\n',
+       '        link.connection?.cancel()\n'),
+      ('?.connection.cancel()', '?.connection?.cancel()'),
+      ('$0.connection.cancel()', '$0.connection?.cancel()'),
+    ]
+    for a, b in reps:
+        n = s.count(a)
+        print('accessorize %-45s %d' % (a.strip()[:45], n))
+        if n == 0:
+            raise SystemExit('anchor missing: ' + a)
+        s = s.replace(a, b)
+    return s
+
+def usb_append():
+    here = pathlib.Path(__file__).resolve().parent
+    code = (here / 'usb_ea.swift.txt').read_text()
+    p = pathlib.Path('App/CarLifeOutput.swift')
+    s = p.read_text()
+    if 'private final class CarLifeUSBTransport' in s:
+        print('usb transport already present')
+        return
+    p.write_text(s + '\n' + code)
+    print('usb transport appended', len(code))
+
 def bundleflags(path):
     with open(path, 'rb') as fh:
         d = plistlib.load(fh)
     d['UIFileSharingEnabled'] = True
     d['LSSupportsOpeningDocumentsInPlace'] = True
+    d['UISupportedExternalAccessoryProtocols'] = [
+        'com.baidu.carlife.iphone',
+        'com.baidu.carlife.ios',
+        'com.baidu.carlife',
+        'com.baidu.carlife.protocol',
+        'com.baidu.carlife.vehicle',
+        'com.baidu.CarLifeVehicleProtocol',
+        'com.baidu.lbs.CarLife',
+        'com.honda.carlife',
+        'com.honda.displayaudio.carlife',
+    ]
     with open(path, 'wb') as fh:
         plistlib.dump(d, fh, fmt=plistlib.FMT_BINARY)
-    print('bundle flags set', d['UIFileSharingEnabled'])
+    print('bundle flags set', d['UIFileSharingEnabled'], len(d['UISupportedExternalAccessoryProtocols']))
 
 patch_text('Tools/generate_project.py', deployment)
 patch_text('App/ReceiverViewController.swift', navstack)
@@ -122,5 +187,7 @@ patch_text('App/ReceiverViewController.swift', autoimport)
 patch_text('App/Kove450RRConnection.swift', clock)
 patch_text('App/AppReleaseViews.swift', scrollview)
 patch_text('App/AppReleaseViews.swift', toolbarmove)
+patch_text('App/CarLifeOutput.swift', accessorize)
+usb_append()
 bundleflags('App/Info.plist')
 print('patch done')

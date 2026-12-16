@@ -1,0 +1,263 @@
+// MARK: - USB (ExternalAccessory) transport
+//
+// CarLife head units that only offer a wired connection expose the CarLife protocol over the
+// MFi accessory link (UISupportedExternalAccessoryProtocols). The same seven logical channels
+// run inside that single byte stream; every frame carries its channel in the second header word,
+// which the TCP transport leaves as zero because the port already identifies the channel.
+
+extension CarLifeOutput {
+    /// Starts the accessory transport once; safe to call on every start.
+    func startUSB(run: UUID) {
+        if usb == nil {
+            let transport = CarLifeUSBTransport()
+            transport.onLog = { [weak self] text in self?.log("CarLife USB \(text)") }
+            transport.onState = { [weak self] text in self?.state(text) }
+            transport.onLink = { [weak self] link in self?.attachUSB(link) }
+            transport.onMessage = { [weak self] message in self?.receiveUSB(message) }
+            transport.onClose = { [weak self] in
+                self?.queue.async {
+                    guard let self else { return }
+                    self.session = nil
+                    self.parameters = VideoParameterSets(codec: .h264)
+                }
+            }
+            usb = transport
+            log("CarLife USB 已就绪：插上数据线后自动连接（协议 \(CarLifeUSBTransport.protocols[0]) 等 9 条）")
+        }
+        usb?.poll()
+    }
+
+    private func attachUSB(_ link: Link) {
+        queue.async { [weak self] in
+            guard let self, self.running else { return }
+            if self.session == nil || (link.channel == 1 && self.session?.ownsChannel(1) == true) {
+                self.session?.close(reason: CWL("USB 控制通道被替换"))
+                self.parameters = VideoParameterSets(codec: .h264)
+                self.session = self.makeSession(peer: CWL("USB 车机"))
+            }
+            self.session?.attach(link)
+        }
+    }
+
+    private func receiveUSB(_ message: CarLifeMessage) {
+        queue.async { [weak self] in
+            guard let self, let session = self.session else { return }
+            do { try session.receive(message) }
+            catch {
+                self.log("CarLife USB 会话错误：\(error.localizedDescription)")
+                session.close(reason: CWL("USB 协议错误"))
+                self.session = nil
+            }
+        }
+    }
+}
+
+private final class CarLifeUSBTransport: NSObject, StreamDelegate {
+    static let protocols = [
+        "com.baidu.carlife.iphone",
+        "com.baidu.carlife.ios",
+        "com.baidu.carlife",
+        "com.baidu.carlife.protocol",
+        "com.baidu.carlife.vehicle",
+        "com.baidu.CarLifeVehicleProtocol",
+        "com.baidu.lbs.CarLife",
+        "com.honda.carlife",
+        "com.honda.displayaudio.carlife",
+    ]
+
+    var onLog: ((String) -> Void)?
+    var onState: ((String) -> Void)?
+    var onLink: ((Link) -> Void)?
+    var onMessage: ((CarLifeMessage) -> Void)?
+    var onClose: (() -> Void)?
+
+    private let lock = NSLock()
+    private var accessory: EAAccessory?
+    private var session: EASession?
+    private var thread: Thread?
+    private var runLoop: RunLoop?
+    private var links: [Int: Link] = [:]
+    private var inbound = Data()
+    private var outbound = Data()
+    private var probed = false
+    private var logged: Set<Int> = []
+
+    private func log(_ text: String) { onLog?(text) }
+
+    /// Called from the CarLife tick; opens a session for a freshly plugged head unit.
+    func poll() {
+        guard session == nil else { return }
+        let manager = EAAccessoryManager.shared()
+        for candidate in manager.connectedAccessories {
+            guard let name = Self.protocols.first(where: { candidate.protocolStrings.contains($0) }) else {
+                if !logged.contains(candidate.connectionID) {
+                    logged.insert(candidate.connectionID)
+                    log("检测到 USB 配件但协议不匹配：\(candidate.name)，协议：\(candidate.protocolStrings.joined(separator: ", "))")
+                }
+                continue
+            }
+            guard let next = EASession(accessory: candidate, forProtocol: name) else {
+                log("无法为协议 \(name) 打开 EA 会话（协议未在 Info.plist 声明？）")
+                continue
+            }
+            open(next, accessory: candidate, protocolName: name)
+            return
+        }
+    }
+
+    private func open(_ next: EASession, accessory: EAAccessory, protocolName: String) {
+        session = next
+        self.accessory = accessory
+        probed = false
+        log("车机已插线：\(accessory.name)，协议 \(protocolName)")
+        onState?(CWL("CarLife USB：已识别车机（{1}）", [String(describing: protocolName)]))
+        let worker = Thread { [weak self] in
+            guard let self else { return }
+            self.runLoop = RunLoop.current
+            next.inputStream?.delegate = self
+            next.outputStream?.delegate = self
+            next.inputStream?.schedule(in: RunLoop.current, forMode: .default)
+            next.outputStream?.schedule(in: RunLoop.current, forMode: .default)
+            next.inputStream?.open()
+            next.outputStream?.open()
+            while !Thread.current.isCancelled {
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+                self.flush()
+                Thread.sleep(forTimeInterval: 0.004)
+            }
+            next.inputStream?.close()
+            next.outputStream?.close()
+        }
+        worker.name = "CarLifeUSBIO"
+        worker.stackSize = 512 * 1024
+        thread = worker
+        worker.start()
+    }
+
+    func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        switch eventCode {
+        case .hasBytesAvailable: readInput()
+        case .hasSpaceAvailable: flush()
+        case .endEncountered, .errorOccurred: close(reason: "USB 连接已断开")
+        default: break
+        }
+    }
+
+    private func readInput() {
+        guard let input = session?.inputStream else { return }
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while input.hasBytesAvailable {
+            let count = input.read(&chunk, maxLength: chunk.count)
+            if count <= 0 { break }
+            lock.lock(); inbound.append(contentsOf: chunk[0..<count]); lock.unlock()
+            parseInbound()
+        }
+    }
+
+    /// Splits the accessory stream into CarLife messages: length, channel, id, payload.
+    private func parseInbound() {
+        while true {
+            lock.lock(); let pending = inbound; lock.unlock()
+            guard pending.count >= 12 else { return }
+            let head = [UInt8](pending.prefix(12))
+            let length = Self.integer(head, 0)
+            let channel = Self.integer(head, 4)
+            let identifier = Self.integer(head, 8)
+            guard length >= 0, length <= 4 * 1024 * 1024, channel >= 1, channel <= 8 else {
+                if !probed {
+                    probed = true
+                    let hex = pending.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
+                    log("USB 帧头无法识别，前 \(min(pending.count, 64)) 字节：\(hex)")
+                }
+                return
+            }
+            guard pending.count >= 12 + length else { return }
+            let start = pending.startIndex
+            let payload = Data(pending[(start + 12)..<(start + 12 + length)])
+            lock.lock(); inbound.removeFirst(12 + length); lock.unlock()
+            if !probed {
+                probed = true
+                log("USB 首帧：通道 \(channel)，id \(identifier)，\(length) 字节")
+                onState?(CWL("CarLife USB：车机已开始通信（通道 {1}）", [String(describing: channel)]))
+            }
+            _ = link(for: channel)
+            onMessage?(CarLifeMessage(channel: channel, id: identifier, payload: payload))
+        }
+    }
+
+    private func link(for channel: Int) -> Link {
+        if let existing = links[channel] { return existing }
+        let link = Link(sink: { [weak self] data in self?.write(channel: channel, encoded: data) }, channel: channel)
+        links[channel] = link
+        onLink?(link)
+        return link
+    }
+
+    /// Outbound frames come back re-framed for the shared accessory stream.
+    private func write(channel: Int, encoded: Data) {
+        guard let framed = reframe(channel: channel, encoded: encoded) else { return }
+        lock.lock(); outbound.append(framed); lock.unlock()
+        if let runLoop { CFRunLoopWakeUp(runLoop.getCFRunLoop()) }
+    }
+
+    private func reframe(channel: Int, encoded: Data) -> Data? {
+        let header = CarLifeFraming.headerSize(channel)
+        guard encoded.count >= header else { return nil }
+        let head = [UInt8](encoded.prefix(header))
+        let identifier = header == 8 ? Self.integer(head, 4) : Self.integer(head, 8)
+        let payload = Data(encoded.dropFirst(header))
+        var framed = Data(capacity: 12 + payload.count)
+        framed.appendBE(UInt32(payload.count))
+        framed.appendBE(UInt32(truncatingIfNeeded: channel))
+        framed.appendBE(UInt32(truncatingIfNeeded: identifier))
+        framed.append(payload)
+        return framed
+    }
+
+    private func flush() {
+        guard let output = session?.outputStream else { return }
+        while output.hasSpaceAvailable {
+            lock.lock(); let chunk = outbound; outbound.removeAll(); lock.unlock()
+            guard !chunk.isEmpty else { return }
+            var offset = 0
+            chunk.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+                while offset < chunk.count {
+                    let count = output.write(base + offset, maxLength: chunk.count - offset)
+                    if count <= 0 { break }
+                    offset += count
+                }
+            }
+            if offset < chunk.count {
+                lock.lock()
+                outbound = chunk.subdata(in: offset..<chunk.count) + outbound
+                lock.unlock()
+                return
+            }
+        }
+    }
+
+    private func close(reason: String) {
+        guard session != nil else { return }
+        session?.inputStream?.close()
+        session?.outputStream?.close()
+        session = nil
+        accessory = nil
+        thread?.cancel()
+        thread = nil
+        runLoop = nil
+        lock.lock(); inbound.removeAll(); outbound.removeAll(); lock.unlock()
+        links.removeAll()
+        probed = false
+        log(reason)
+        onState?(CWL("CarLife USB：{1}", [String(describing: reason)]))
+        onClose?()
+    }
+
+    private static func integer(_ bytes: [UInt8], _ offset: Int) -> Int {
+        guard bytes.count >= offset + 4 else { return 0 }
+        let value = (UInt32(bytes[offset]) << 24) | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8) | UInt32(bytes[offset + 3])
+        return Int(Int32(bitPattern: value))
+    }
+}
