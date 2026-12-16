@@ -15,15 +15,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib
-          for name, keys in [('Tools/generate_project.py', True), ('TDSCarKit.xcodeproj/project.pbxproj', True)]:
-              p = pathlib.Path(name)
-              out = []
-              for ln in p.read_text().splitlines():
-                  if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
-                      ln = ln.replace('16.2', '15.0').replace('16.0', '15.0')
-                  out.append(ln)
-              p.write_text('\n'.join(out) + '\n')
-              print('patched', name)
+          g = pathlib.Path('Tools/generate_project.py')
+          out = []
+          for ln in g.read_text().splitlines():
+              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln and '16.0' in ln:
+                  ln = ln.replace('16.0', '15.0')
+                  print('app target -> 15.0')
+              out.append(ln)
+          g.write_text('\n'.join(out) + '\n')
           v = pathlib.Path('App/ReceiverViewController.swift')
           t = v.read_text()
           print('NavigationStack before', t.count('NavigationStack {'))
@@ -33,6 +32,9 @@ jobs:
       - name: generate project
         working-directory: src
         run: python3 Tools/generate_project.py
+      - name: show targets
+        working-directory: src
+        run: grep -o 'IPHONEOS_DEPLOYMENT_TARGET = "[0-9.]*"' TDSCarKit.xcodeproj/project.pbxproj | sort | uniq -c
       - name: build
         working-directory: src
         run: |
@@ -40,11 +42,28 @@ jobs:
           xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -configuration Release -sdk iphoneos -derivedDataPath build/source CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC > build.log 2>&1
           rc=$?
           echo "rc=$rc"
-          { echo "### build rc=$rc"; echo 'XERRORS'; grep -E "error:|xcodebuild: error" build.log | head -60; echo 'XTAIL'; tail -30 build.log; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### build rc=$rc"; echo 'XERRORS'; grep -E "error:|xcodebuild: error" build.log | head -60; echo 'XTAIL'; tail -20 build.log; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: package ipa
+        working-directory: src
+        run: |
+          mkdir -p out/Payload
+          rm -rf out/Payload
+          mkdir -p out/Payload
+          cp -R build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
+          rm -rf out/Payload/TDSCarKit.app/PlugIns
+          cd out && zip -qry ../CarWithin-iOS15-unsigned.ipa Payload
+          cd .. && ls -lh CarWithin-iOS15-unsigned.ipa
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" out/Payload/TDSCarKit.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" out/Payload/TDSCarKit.app/Info.plist
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: src/build.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-iOS15-unsigned
+          path: src/CarWithin-iOS15-unsigned.ipa
           if-no-files-found: warn
