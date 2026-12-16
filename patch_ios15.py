@@ -1,4 +1,4 @@
-import pathlib, re
+import pathlib, plistlib, re
 
 def patch_text(path, fn):
     p = pathlib.Path(path)
@@ -90,11 +90,37 @@ def rotation(s):
     print('rotation fixed', hits)
     return '\n'.join(lines)
 
+def autoimport(s):
+    call = '        let importing = ProcessInfo.processInfo.arguments'
+    call = call + '.contains("--import-mfi-identity")'
+    print('autoimport call', s.count(call))
+    s = s.replace(call, call + ' || stagedIdentityExists()')
+    anchor = '    private func saveIdentityImportResult('
+    helper = '    private func stagedIdentityExists() -> Bool {\n'
+    helper = helper + '        let fm = FileManager.default\n'
+    helper = helper + '        guard let d = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }\n'
+    helper = helper + '        let dir = d.appendingPathComponent("IdentityImport", isDirectory: true)\n'
+    helper = helper + '        return fm.fileExists(atPath: dir.appendingPathComponent("private.x963").path)\n'
+    helper = helper + '    }\n\n'
+    print('autoimport helper', s.count(anchor))
+    return s.replace(anchor, helper + anchor, 1)
+
+def bundleflags(path):
+    with open(path, 'rb') as fh:
+        d = plistlib.load(fh)
+    d['UIFileSharingEnabled'] = True
+    d['LSSupportsOpeningDocumentsInPlace'] = True
+    with open(path, 'wb') as fh:
+        plistlib.dump(d, fh, fmt=plistlib.FMT_BINARY)
+    print('bundle flags set', d['UIFileSharingEnabled'])
+
 patch_text('Tools/generate_project.py', deployment)
 patch_text('App/ReceiverViewController.swift', navstack)
 patch_text('App/ReceiverViewController.swift', scanner)
 patch_text('App/ReceiverViewController.swift', rotation)
+patch_text('App/ReceiverViewController.swift', autoimport)
 patch_text('App/Kove450RRConnection.swift', clock)
 patch_text('App/AppReleaseViews.swift', scrollview)
 patch_text('App/AppReleaseViews.swift', toolbarmove)
+bundleflags('App/Info.plist')
 print('patch done')
