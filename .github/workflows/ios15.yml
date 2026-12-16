@@ -13,50 +13,38 @@ jobs:
       - name: patch to ios15
         working-directory: src
         run: |
-          ls -l Tools/generate_project.py App/ReceiverViewController.swift TDSCarKit.xcodeproj/project.pbxproj
           python3 - <<'PY'
           import pathlib
-          g = pathlib.Path('Tools/generate_project.py')
-          out = []
-          n = 0
-          for ln in g.read_text().splitlines():
-              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
-                  new = ln.replace('16.2', '15.0').replace('16.0', '15.0')
-                  n += new.count('15.0')
-                  ln = new
-              out.append(ln)
-          g.write_text('\n'.join(out) + '\n')
+          for name, keys in [('Tools/generate_project.py', True), ('TDSCarKit.xcodeproj/project.pbxproj', True)]:
+              p = pathlib.Path(name)
+              out = []
+              for ln in p.read_text().splitlines():
+                  if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
+                      ln = ln.replace('16.2', '15.0').replace('16.0', '15.0')
+                  out.append(ln)
+              p.write_text('\n'.join(out) + '\n')
+              print('patched', name)
           v = pathlib.Path('App/ReceiverViewController.swift')
           t = v.read_text()
-          before = t.count('NavigationStack {')
-          t = t.replace('NavigationStack {', 'NavigationView {')
-          v.write_text(t)
-          p = pathlib.Path('TDSCarKit.xcodeproj/project.pbxproj')
-          out2 = []
-          for ln in p.read_text().splitlines():
-              if 'IPHONEOS_DEPLOYMENT_TARGET' in ln:
-                  ln = ln.replace('16.2', '15.0').replace('16.0', '15.0')
-              out2.append(ln)
-          p.write_text('\n'.join(out2) + '\n')
-          print('deployment targets set:', n)
-          print('NavigationStack replaced:', before, 'remaining:', v.read_text().count('NavigationStack {'))
+          print('NavigationStack before', t.count('NavigationStack {'))
+          v.write_text(t.replace('NavigationStack {', 'NavigationView {'))
+          print('NavigationStack after', v.read_text().count('NavigationStack {'))
           PY
       - name: generate project
         working-directory: src
         run: python3 Tools/generate_project.py
       - name: build
         working-directory: src
-        run: xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -configuration Release -sdk iphoneos -derivedDataPath build/source CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC
-      - name: package ipa
-        working-directory: src
         run: |
-          mkdir -p out/Payload
-          cp -R build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
-          cd out && zip -qry ../CarWithin-iOS15-unsigned.ipa Payload
-          cd .. && ls -lh CarWithin-iOS15-unsigned.ipa
-          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" out/Payload/TDSCarKit.app/Info.plist
-      - uses: actions/upload-artifact@v4
+          set +e
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -configuration Release -sdk iphoneos -derivedDataPath build/source CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC > build.log 2>&1
+          rc=$?
+          echo "rc=$rc"
+          { echo "### build rc=$rc"; echo 'XERRORS'; grep -E "error:|xcodebuild: error" build.log | head -60; echo 'XTAIL'; tail -30 build.log; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: CarWithin-iOS15-unsigned
-          path: src/CarWithin-iOS15-unsigned.ipa
-          if-no-files-found: error
+          name: build-log
+          path: src/build.log
+          if-no-files-found: warn
