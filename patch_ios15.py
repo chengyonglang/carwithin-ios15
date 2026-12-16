@@ -37,8 +37,13 @@ def scanner(s):
         s = s.replace(a, b)
     return s
 
+def scrollview(s):
+    print('scrollview', s.count('ScrollView {'))
+    return s.replace('ScrollView {', 'ScrollView(.vertical, showsIndicators: true) {')
+
 patch_text('Tools/generate_project.py', deployment)
 patch_text('App/ReceiverViewController.swift', navstack)
 patch_text('App/ReceiverViewController.swift', scanner)
 patch_text('App/Kove450RRConnection.swift', clock)
+patch_text('App/AppReleaseViews.swift', scrollview)
 print('patch done')
